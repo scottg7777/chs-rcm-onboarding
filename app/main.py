@@ -17,7 +17,6 @@ import json
 import os
 import re
 import secrets
-import shutil
 import time
 from zoneinfo import ZoneInfo
 from collections import defaultdict, deque
@@ -37,11 +36,25 @@ from .validation import (CHOICES, LABELS, STATES, earliest_go_live, is_na, norm_
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(HERE, "static")
 DATA = os.path.join(HERE, "data")
-UPLOAD_DIR = os.path.join(db.ROOT, "var", "uploads")
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
 SESSION_SECRET = (os.environ.get("SESSION_SECRET") or secrets.token_hex(32)).encode()
 _k = os.environ.get("TIN_ENC_KEY", "").strip()
-FERNET = Fernet(_k.encode()) if _k else None
+
+
+def _fernet(k: str) -> Fernet | None:
+    """Accepts a Fernet key, or any long random secret (e.g. Render generateValue), from which a key is derived."""
+    if not k:
+        return None
+    try:
+        return Fernet(k.encode())
+    except (ValueError, TypeError):
+        import base64
+        return Fernet(base64.urlsafe_b64encode(hashlib.sha256(("rcm-onboarding:" + k).encode()).digest()))
+
+
+FERNET = _fernet(_k)
+SYNC_TOKEN = os.environ.get("SYNC_TOKEN", "").strip()
+FORCE_HTTPS = os.environ.get("FORCE_HTTPS", "0") == "1"
 LINK_DAYS = int(os.environ.get("LINK_EXPIRY_DAYS", "60"))
 SESSION_HOURS = 12
 READINESS_API = os.environ.get("READINESS_API", "http://127.0.0.1:8080")
@@ -78,13 +91,12 @@ def today_local() -> dt.date:
 @app.on_event("startup")
 def _startup() -> None:
     db.init()
-    os.makedirs(UPLOAD_DIR, mode=0o700, exist_ok=True)
 
 
 # --------------------------------------------------------------------------- security (same approach as prospect-wizard)
 _buckets: dict[tuple[str, str], deque] = defaultdict(deque)
 LIMITS = {"login": (10, 900), "miss": (30, 600), "wizard": (300, 60), "upload": (30, 600), "start": (10, 3600),
-          "admin": (900, 60), "page": (120, 60)}
+          "admin": (900, 60), "page": (120, 60), "sync": (120, 60)}
 CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; "
        "font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
 
@@ -113,6 +125,9 @@ def limit(request: Request, kind: str) -> None:
 
 @app.middleware("http")
 async def security(request: Request, call_next):
+    if FORCE_HTTPS and request.url.scheme == "http" and request.url.path != "/healthz":
+        from fastapi.responses import RedirectResponse
+        return RedirectResponse(str(request.url.replace(scheme="https")), status_code=308)
     response: Response = await call_next(request)
     h = response.headers
     h["Content-Security-Policy"] = CSP
@@ -121,6 +136,8 @@ async def security(request: Request, call_next):
     h["Referrer-Policy"] = "no-referrer"
     h["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
     h["X-Robots-Tag"] = "noindex, nofollow"
+    if request.url.scheme == "https":
+        h["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     if request.url.path.startswith(("/api/", "/f/", "/admin")):
         h["Cache-Control"] = "no-store"
     return response
@@ -505,23 +522,15 @@ async def upload(request: Request, token: str, kind: str, file: UploadFile):
         raise HTTPException(413, "That file is larger than 10 MB.")
     if not data or not _sniff_ok(ext, data[:16]):
         raise HTTPException(400, "That file doesn't look like a valid " + ext.lstrip(".").upper() + " file.")
-    folder = os.path.join(UPLOAD_DIR, str(row["id"]))
-    os.makedirs(folder, mode=0o700, exist_ok=True)
-    # one file per kind: replace the earlier one
-    for old in db.all("SELECT * FROM rcm_uploads WHERE submission_id = ? AND kind = ?", (row["id"], kind)):
-        try:
-            os.remove(os.path.join(folder, old["stored_name"]))
-        except OSError:
-            pass
-        db.execute("DELETE FROM rcm_uploads WHERE id = ?", (old["id"],))
+    if not FERNET:
+        raise HTTPException(500, "Server is missing its encryption key.")
+    # one file per kind: replace the earlier one (blob row cascades)
+    db.execute("DELETE FROM rcm_uploads WHERE submission_id = ? AND kind = ?", (row["id"], kind))
     stored = secrets.token_hex(16) + ext
-    path = os.path.join(folder, stored)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "wb") as f:
-        f.write(data)
-    db.execute("INSERT INTO rcm_uploads (submission_id, kind, original_name, stored_name, content_type, size_bytes, sha256, uploaded_at) "
-               "VALUES (?,?,?,?,?,?,?,?)", (row["id"], kind, orig, stored, file.content_type or "", len(data),
-                                            hashlib.sha256(data).hexdigest(), iso(now())))
+    uid = db.execute("INSERT INTO rcm_uploads (submission_id, kind, original_name, stored_name, content_type, size_bytes, sha256, uploaded_at) "
+                     "VALUES (?,?,?,?,?,?,?,?)", (row["id"], kind, orig, stored, file.content_type or "", len(data),
+                                                  hashlib.sha256(data).hexdigest(), iso(now())))
+    db.execute("INSERT INTO rcm_upload_blobs (upload_id, data_enc) VALUES (?, ?)", (uid, FERNET.encrypt(data)), returning_id=False)
     audit(row["id"], "customer", "uploaded", kind)
     return public_state(row, request)
 
@@ -535,10 +544,6 @@ def delete_upload(request: Request, token: str, upload_id: int):
     u = db.one("SELECT * FROM rcm_uploads WHERE id = ? AND submission_id = ?", (upload_id, row["id"]))
     if not u:
         raise HTTPException(404, "File not found.")
-    try:
-        os.remove(os.path.join(UPLOAD_DIR, str(row["id"]), u["stored_name"]))
-    except OSError:
-        pass
     db.execute("DELETE FROM rcm_uploads WHERE id = ?", (upload_id,))
     audit(row["id"], "customer", "upload_removed", u["kind"])
     return public_state(row, request)
@@ -749,9 +754,16 @@ def admin_download(request: Request, sub_id: int, upload_id: int):
     u = db.one("SELECT * FROM rcm_uploads WHERE id = ? AND submission_id = ?", (upload_id, sub_id))
     if not u:
         raise HTTPException(404, "Not found.")
+    blob = db.one("SELECT data_enc FROM rcm_upload_blobs WHERE upload_id = ?", (upload_id,))
+    if not blob or not FERNET:
+        raise HTTPException(404, "File content not found.")
+    try:
+        data = FERNET.decrypt(bytes(blob["data_enc"]))
+    except InvalidToken:
+        raise HTTPException(500, "This file can't be decrypted with the current key.")
     audit(sub_id, "admin", "upload_downloaded", u["kind"])
-    return FileResponse(os.path.join(UPLOAD_DIR, str(sub_id), u["stored_name"]), filename=u["original_name"],
-                        media_type="application/octet-stream")
+    safe = re.sub(r'[^A-Za-z0-9._ -]', "_", u["original_name"])
+    return Response(data, media_type="application/octet-stream", headers={"Content-Disposition": f'attachment; filename="{safe}"'})
 
 
 @app.post("/api/admin/submissions/{sub_id}/npi-check")
@@ -830,9 +842,13 @@ def _link(sub_id: int, cid: int, deal_id: int | None, project_id: int | None, me
         project_id = rcm[0]["project_id"] if rcm else None
     if deal_id is None:
         deal_id = cust.get("deal_id")
-    db.execute("INSERT OR REPLACE INTO rcm_customer_links (submission_id, customer_id, deal_id, project_id, customer_practice_name, "
-               "match_method, linked_at, linked_by) VALUES (?,?,?,?,?,?,?,?)",
-               (sub_id, cid, deal_id, project_id, cust["practice_name"], method, iso(now()), "admin"))
+    db.execute("INSERT INTO rcm_customer_links (submission_id, customer_id, deal_id, project_id, customer_practice_name, "
+               "match_method, linked_at, linked_by) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT (submission_id) DO UPDATE SET "
+               "customer_id = excluded.customer_id, deal_id = excluded.deal_id, project_id = excluded.project_id, "
+               "customer_practice_name = excluded.customer_practice_name, match_method = excluded.match_method, "
+               "linked_at = excluded.linked_at, linked_by = excluded.linked_by",
+               (sub_id, cid, deal_id, project_id, cust["practice_name"], method, iso(now()), "admin"), returning_id=False)
+    db.execute("UPDATE rcm_submissions SET updated_at = ? WHERE id = ?", (iso(now()), sub_id))
     audit(sub_id, "admin", "linked_customer", f"customer {cid}")
     return db.one("SELECT * FROM rcm_customer_links WHERE submission_id = ?", (sub_id,))
 
@@ -877,7 +893,6 @@ def admin_delete(request: Request, sub_id: int, confirm: str = ""):
     _sub(sub_id)
     if confirm != "DELETE":
         raise HTTPException(400, "Pass confirm=DELETE.")
-    shutil.rmtree(os.path.join(UPLOAD_DIR, str(sub_id)), ignore_errors=True)
     db.execute("DELETE FROM rcm_submissions WHERE id = ?", (sub_id,))
     audit(sub_id, "admin", "deleted")
     return {"ok": True}
@@ -941,3 +956,81 @@ def admin_export_xlsx(request: Request):
     cols, rows = _flat_all()
     audit(None, "admin", "exported", "all.xlsx")
     return _xlsx_response(exports.table_xlsx("RCM Onboarding submissions", cols, rows), "rcm_onboarding_all.xlsx")
+
+
+# --------------------------------------------------------------------------- box sync API (bearer SYNC_TOKEN)
+def require_sync(request: Request) -> None:
+    limit(request, "sync")
+    auth = request.headers.get("authorization", "")
+    tok = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+    if not SYNC_TOKEN or not tok or not hmac.compare_digest(tok.encode(), SYNC_TOKEN.encode()):
+        raise HTTPException(401, "Sync token required.")
+
+
+def _profile(r: dict) -> dict:
+    """Business facts for the kickoff Deal Basics sheet. TIN masked; no contacts, notes, uploads or credentials."""
+    n_prov = db.one("SELECT COUNT(*) AS n FROM rcm_providers WHERE submission_id = ? AND (provider_name <> '' OR npi <> '')", (r["id"],))["n"]
+    objs = [o["objective"] for o in db.all("SELECT objective FROM rcm_objectives WHERE submission_id = ? ORDER BY rank", (r["id"],)) if o["objective"]]
+    return {"group_type": LABELS.get(r["group_type"], r["group_type"]), "legal_name": r["legal_name"],
+            "tin_masked": f"••-•••{r['tin_last4']}" if r["tin_last4"] else None, "type2_npi": r["type2_npi"],
+            "medicare_group_ptan": r["medicare_group_ptan"], "specialty": r["specialty"], "location_count": r["location_count"],
+            "provider_count": "more than 10 (roster uploaded)" if r["providers_over_10"] else n_prov,
+            "pm_emr": r["pm_emr_system"], "clearinghouse": r["clearinghouse_name"] if r["uses_clearinghouse"] == "Y" else "None",
+            "pps_credentialing": LABELS.get(r["pps_credentialing"], r["pps_credentialing"]), "objectives": objs}
+
+
+@app.get("/api/sync/linked")
+def sync_linked(request: Request):
+    """Status feed for the box-side sync. Only submissions linked to a customer. No TIN, notes, contacts or uploads."""
+    require_sync(request)
+    out = []
+    for l in db.all("SELECT * FROM rcm_customer_links ORDER BY submission_id"):
+        r = db.one("SELECT * FROM rcm_submissions WHERE id = ?", (l["submission_id"],))
+        if not r or r["status"] == "cancelled":
+            continue
+        out.append({
+            "submission_id": r["id"], "status": r["status"], "is_test": bool(r["is_test"]), "legal_name": r["legal_name"] or r["invited_practice"],
+            "created_at": r["created_at"], "submitted_at": r["submitted_at"], "verified_at": r["verified_at"], "updated_at": r["updated_at"],
+            "go_live_date": r["go_live_date"], "golive_risk": bool(r["golive_risk"]), "earliest_feasible": r["golive_earliest_feasible"],
+            "completeness_pct": r["completeness_pct"],
+            "profile": _profile(r),
+            "link": {k: l[k] for k in ("customer_id", "deal_id", "project_id", "customer_practice_name", "linked_at")},
+            "tasks": db.all("SELECT task_code, title, phase, milestone, gate_no, kickoff_ref, owner_role, named_owner, depends_on, "
+                            "duration_bd, start_date, due_date, status, updated_at FROM rcm_tasks WHERE submission_id = ? ORDER BY sort", (r["id"],)),
+        })
+    db.execute("INSERT INTO rcm_meta (key, value) VALUES ('last_sync_pull', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+               (iso(now()),), returning_id=False)
+    return {"generated_at": iso(now()), "submissions": out}
+
+
+@app.post("/api/sync/customers")
+async def sync_customers(request: Request):
+    """Box pushes the customers.db directory (id, practice name, services, status, deal id, project ids) for linking."""
+    require_sync(request)
+    raw = await request.body()
+    if len(raw) > 3_000_000:
+        raise HTTPException(413, "Too large.")
+    body = json.loads(raw or b"{}")
+    rows = body.get("customers") if isinstance(body, dict) else None
+    if not isinstance(rows, list):
+        raise HTTPException(400, "customers list required")
+    t = iso(now())
+    with db.tx() as conn:
+        conn.execute("DELETE FROM rcm_customer_directory")
+        for c in rows[:5000]:
+            if not isinstance(c, dict) or not isinstance(c.get("id"), int):
+                continue
+            projs = [p for p in (c.get("projects") or []) if isinstance(p, dict)][:20]
+            conn.execute("INSERT INTO rcm_customer_directory (customer_id, practice_name, services, status, deal_id, projects_json, pushed_at) "
+                         "VALUES (?,?,?,?,?,?,?)", (c["id"], s(c.get("practice_name"), 200), s(c.get("services"), 200),
+                                                   s(c.get("status_as_stated"), 80), c.get("deal_id") if isinstance(c.get("deal_id"), int) else None,
+                                                   json.dumps([{k: p.get(k) for k in ("project_id", "project_type", "status")} for p in projs]), t))
+    return {"ok": True, "count": len(rows)}
+
+
+@app.get("/api/admin/sync-status")
+def admin_sync_status(request: Request):
+    require_admin(request)
+    m = db.one("SELECT value FROM rcm_meta WHERE key = 'last_sync_pull'")
+    d = db.one("SELECT COUNT(*) AS n, MAX(pushed_at) AS at FROM rcm_customer_directory")
+    return {"last_sync_pull": m["value"] if m else None, "directory_count": d["n"] if d else 0, "directory_pushed_at": d["at"] if d else None}

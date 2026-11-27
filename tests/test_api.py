@@ -9,7 +9,9 @@ from app.bizdays import add_bd
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:8095")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PW = dict(l.strip().split("=", 1) for l in open(os.path.join(ROOT, ".secrets", "admin.env")) if "=" in l)["ADMIN_PASSWORD"]
+ENV = dict(l.strip().split("=", 1) for l in open(os.path.join(ROOT, ".secrets", "admin.env")) if "=" in l)
+PW = ENV["ADMIN_PASSWORD"]
+SYNC = os.environ.get("SYNC_TOKEN_TEST") or ENV.get("SYNC_TOKEN", "")
 PDF = b"%PDF-1.4\n% FAKE TEST DOCUMENT - not a real W-9\n"
 
 
@@ -79,6 +81,15 @@ def test_flow(admin):
         lk = admin.post(f"/api/admin/submissions/{sid}/link", json={"customer_id": custs[0]["id"]}).json()["link"]
         assert lk["customer_id"] == custs[0]["id"]
         assert admin.get("/api/admin/submissions").json()["submissions"][0]["customer_link"]["customer_id"] == custs[0]["id"]
+        ups = admin.get(f"/api/admin/submissions/{sid}").json()["uploads"]
+        dl = admin.get(f"/api/admin/submissions/{sid}/uploads/{ups[0]['id']}")
+        assert dl.status_code == 200 and dl.content == PDF
+        assert httpx.get(f"{BASE}/api/sync/linked").status_code == 401
+        assert httpx.get(f"{BASE}/api/sync/linked", headers={"Authorization": "Bearer nope"}).status_code == 401
+        feed = httpx.get(f"{BASE}/api/sync/linked", headers={"Authorization": f"Bearer {SYNC}"}).json()
+        mine = [x for x in feed["submissions"] if x["submission_id"] == sid][0]
+        assert mine["link"]["customer_id"] == custs[0]["id"] and len(mine["tasks"]) > 30
+        assert "3456789" not in str(feed) and "taylor.testwell" not in str(feed)
         # unauthenticated access is refused
         assert httpx.get(f"{BASE}/api/admin/submissions").status_code == 401
         assert httpx.get(f"{BASE}/api/admin/submissions/{sid}/tasks.xlsx").status_code == 401

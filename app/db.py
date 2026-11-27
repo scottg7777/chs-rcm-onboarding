@@ -17,8 +17,6 @@ CUSTOMERS_DB = os.environ.get("CUSTOMERS_DB", "/workspace/customer-sat/customers
 _lock = threading.Lock()
 
 SCHEMA = """
-PRAGMA foreign_keys = ON;
-
 -- One row per onboarding form (draft or submitted). Group Information + single-value answers from every section.
 CREATE TABLE IF NOT EXISTS rcm_submissions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -150,12 +148,43 @@ CREATE TABLE IF NOT EXISTS rcm_audit (             -- status/audit trail. Never 
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   submission_id INTEGER, at TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, detail TEXT
 );
+CREATE TABLE IF NOT EXISTS rcm_upload_blobs (      -- uploaded file bytes, Fernet-encrypted, private (never served publicly)
+  upload_id INTEGER PRIMARY KEY REFERENCES rcm_uploads(id) ON DELETE CASCADE,
+  data_enc BLOB NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS rcm_customer_directory ( -- customer list pushed from the box (customers.db) by the sync script
+  customer_id INTEGER PRIMARY KEY,
+  practice_name TEXT NOT NULL, services TEXT, status TEXT, deal_id INTEGER,
+  projects_json TEXT, pushed_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS rcm_meta (key TEXT PRIMARY KEY, value TEXT);
+
 CREATE INDEX IF NOT EXISTS ix_tasks_sub ON rcm_tasks(submission_id);
 CREATE INDEX IF NOT EXISTS ix_audit_sub ON rcm_audit(submission_id);
 """
 
 
-def _connect() -> sqlite3.Connection:
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+IS_PG = DATABASE_URL.startswith("postgres")
+SCHEMA_PG = SCHEMA.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "SERIAL PRIMARY KEY").replace(" BLOB ", " BYTEA ")
+
+
+class _Conn:
+    """Thin wrapper so callers can always write sqlite-style '?' placeholders."""
+    def __init__(self, raw):
+        self.raw = raw
+
+    def execute(self, sql: str, params: tuple = ()):
+        return self.raw.execute(sql.replace("?", "%s") if IS_PG else sql, params)
+
+
+def _connect():
+    if IS_PG:
+        import psycopg
+        from psycopg.rows import dict_row
+        return psycopg.connect(DATABASE_URL, row_factory=dict_row, autocommit=False)
     os.makedirs(os.path.dirname(SQLITE_PATH), exist_ok=True)
     conn = sqlite3.connect(SQLITE_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
@@ -165,11 +194,11 @@ def _connect() -> sqlite3.Connection:
 
 
 @contextmanager
-def tx() -> Iterator[sqlite3.Connection]:
+def tx() -> Iterator[_Conn]:
     with _lock:
         conn = _connect()
         try:
-            yield conn
+            yield _Conn(conn)
             conn.commit()
         except Exception:
             conn.rollback()
@@ -180,16 +209,22 @@ def tx() -> Iterator[sqlite3.Connection]:
 
 def init() -> None:
     with tx() as c:
-        c.executescript(SCHEMA)
-    try:
-        os.chmod(SQLITE_PATH, 0o600)
-    except OSError:
-        pass
+        import re as _re
+        ddl = _re.sub(r"--[^\n]*", "", SCHEMA_PG if IS_PG else SCHEMA)
+        for stmt in ddl.split(";"):
+            if stmt.strip():
+                c.execute(stmt)
+    if not IS_PG:
+        try:
+            os.chmod(SQLITE_PATH, 0o600)
+        except OSError:
+            pass
 
 
 def all(sql: str, params: tuple = ()) -> list[dict]:
     with tx() as c:
-        return [dict(r) for r in c.execute(sql, params).fetchall()]
+        cur = c.execute(sql, params)
+        return [dict(r) for r in (cur.fetchall() if cur.description else [])]
 
 
 def one(sql: str, params: tuple = ()) -> dict | None:
@@ -197,16 +232,24 @@ def one(sql: str, params: tuple = ()) -> dict | None:
     return rows[0] if rows else None
 
 
-def execute(sql: str, params: tuple = ()) -> int:
+def execute(sql: str, params: tuple = (), returning_id: bool = True) -> int | None:
     with tx() as c:
+        if IS_PG and returning_id and sql.lstrip().upper().startswith("INSERT"):
+            return c.execute(sql + " RETURNING id", params).fetchone()["id"]
         cur = c.execute(sql, params)
-        return cur.lastrowid
+        return getattr(cur, "lastrowid", None)
 
 
 def customers(q: str = "") -> list[dict]:
-    """Read-only lookup into customers.db (opened with mode=ro so it can never be modified)."""
+    """Customer list for linking. On the box: customers.db opened read-only (mode=ro, never modified).
+    In the cloud: the directory the box sync script pushes (rcm_customer_directory)."""
     if not os.path.exists(CUSTOMERS_DB):
-        return []
+        import json as _json
+        rows = all("SELECT * FROM rcm_customer_directory ORDER BY practice_name")
+        ql = q.lower()
+        return [{"id": r["customer_id"], "practice_name": r["practice_name"], "services": r["services"],
+                 "status_as_stated": r["status"], "deal_id": r["deal_id"], "projects": _json.loads(r["projects_json"] or "[]")}
+                for r in rows if ql in (r["practice_name"] or "").lower()][:400]
     conn = sqlite3.connect(f"file:{CUSTOMERS_DB}?mode=ro", uri=True, timeout=5)
     conn.row_factory = sqlite3.Row
     try:

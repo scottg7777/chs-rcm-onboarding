@@ -1,0 +1,35 @@
+# Render Blueprint: same pattern as chs-prospect-wizard (Python web service on Starter + Render Postgres, Oregon).
+services:
+  - type: web
+    name: chs-rcm-onboarding
+    runtime: python
+    plan: starter
+    region: oregon
+    branch: main
+    autoDeployTrigger: commit
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --no-access-log --proxy-headers --forwarded-allow-ips=*
+    healthCheckPath: /healthz
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: chs-rcm-onboarding-db
+          property: connectionString
+      - key: FORCE_HTTPS
+        value: "1"
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: TIN_ENC_KEY          # Fernet key derived from this secret; also encrypts uploaded files
+        generateValue: true
+      - key: ADMIN_PASSWORD       # set from the box's .secrets/admin.env at approval time
+        sync: false
+      - key: SYNC_TOKEN           # bearer token for the box-side sync script
+        sync: false
+databases:
+  - name: chs-rcm-onboarding-db
+    plan: basic-256mb
+    region: oregon
+    databaseName: chs_rcm_onboarding
+    user: chs_rcm_onboarding_user
+    postgresMajorVersion: "16"
+    ipAllowList: []               # internal connections only
