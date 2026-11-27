@@ -1,0 +1,24 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><title>RCM Onboarding admin · CHS</title><link rel="stylesheet" href="/static/base.css"><link rel="stylesheet" href="/static/app.css"></head>
+<body>
+<header class="topbar"><div class="topbar-inner wide"><div class="brand"><div class="brand-mark">CHS</div><div>RCM Onboarding<small>Admin · submissions &amp; task lists</small></div></div><button class="btn btn-ghost btn-small save-state hidden" id="logout" type="button">Sign out</button></div></header>
+<main class="wide" id="app">
+<div class="card" id="login"><div class="emoji">🔐</div><h1>Team sign-in</h1><p class="lead">For Continuant Healthcare Solutions staff only.</p>
+<form id="login-form"><div class="field"><label for="pw">Password</label><input type="password" id="pw" autocomplete="current-password" required></div><button class="btn btn-primary" type="submit">Sign in</button><div class="msg bad" id="login-msg"></div></form></div>
+<div id="dash" class="hidden">
+ <div class="card"><p class="eyebrow">New onboarding form</p><h1>Create a customer's RCM onboarding link</h1>
+  <form id="invite-form">
+   <div class="row"><div class="field"><label for="i-pr">Practice name *</label><input id="i-pr" type="text" required></div><div class="field"><label for="i-cust">Link to customer (customers.db)</label><select id="i-cust"><option value="">Not linked yet</option></select></div></div>
+   <div class="row"><div class="field"><label for="i-cn">Customer contact name</label><input id="i-cn" type="text"></div><div class="field"><label for="i-ce">Customer contact email</label><input id="i-ce" type="email"></div></div>
+   <label class="muted"><input type="checkbox" id="i-test"> Mark as test</label>
+   <div class="mt"><button class="btn btn-primary" type="submit">Create secure link</button></div>
+  </form>
+  <div id="new-result" class="hidden mt"></div>
+  <p class="hint">The app never sends email. Copy the link into your own message.</p>
+ </div>
+ <div class="card mt"><div class="toolbar"><h2 class="grow">Submissions</h2><span class="spacer"></span><a class="btn btn-ghost btn-small" href="/api/admin/export.csv">Export all (CSV)</a><a class="btn btn-ghost btn-small" href="/api/admin/export.xlsx">Export all (XLSX)</a><button class="btn btn-ghost btn-small" id="refresh" type="button">Refresh</button></div>
+  <div id="list" class="tablewrap"></div></div>
+ <div class="card mt hidden" id="detail"></div>
+</div>
+</main>
+<script src="/static/admin.js"></script>
+</body></html>

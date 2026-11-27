@@ -1,0 +1,50 @@
+/* RCM onboarding additions on top of the prospect-wizard base.css (same CHS palette) */
+.req{color:#b42318;margin-left:2px}
+.field.has-err input,.field.has-err select,.field.has-err textarea{border-color:#d92d20;box-shadow:0 0 0 3px rgba(217,45,32,.10)}
+.field .err{font-size:13px;color:#b42318;margin-top:5px}
+.chips.small .chip{padding:8px 14px;min-height:40px;font-size:15px}
+.sec-title{font-size:14px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:var(--navy-2);margin:26px 0 10px;padding-top:14px;border-top:1px solid var(--line)}
+.sec-title:first-of-type{border-top:0;padding-top:0}
+.addr{border:1px solid var(--line);border-radius:14px;padding:14px;margin:12px 0;background:#fcfdfe}
+.addr h3{margin-bottom:10px}
+.prow{display:grid;grid-template-columns:2fr 1.3fr 1.1fr auto;gap:10px;align-items:start;margin-bottom:10px}
+.prow .btn-link{padding:12px 6px}
+.prow-head{display:grid;grid-template-columns:2fr 1.3fr 1.1fr auto;gap:10px;font-size:13px;font-weight:700;color:var(--navy);margin-bottom:4px}
+.upload{border:1.5px dashed #b9c6d3;border-radius:14px;padding:14px;background:#fafcfd;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.upload.done{border-style:solid;border-color:#cfe9dc;background:#f3faf7}
+.upload input[type=file]{font-size:14px;max-width:100%}
+.upload .fname{font-weight:600}
+.resume{background:#f1f7ff;border:1px solid #d6e6fb;border-radius:12px;padding:12px 14px;font-size:14px;margin:14px 0;word-break:break-all}
+.resume code{font-size:13px}
+.hipaa{display:inline-flex;align-items:center;gap:8px;border:1.5px solid #cfe9dc;background:#f3faf7;color:#1f5f43;border-radius:999px;padding:6px 14px;font-size:13px;font-weight:700}
+.secnote{background:#fffaf0;border:1px solid #f3dfb5;color:#7a4b00;border-radius:12px;padding:10px 14px;font-size:14px;margin:6px 0 16px}
+.err-list{background:#fdecec;border:1px solid #f7c6c3;color:#912018;border-radius:12px;padding:10px 14px;font-size:14px;margin:12px 0}
+.err-list ul{margin:6px 0 0;padding-left:20px}
+.pill{display:inline-block;border-radius:999px;padding:2px 10px;font-size:12px;font-weight:700}
+.pill.ok{background:#e7f6ee;color:#1a7f4b}.pill.bad{background:#fdecec;color:#b42318}.pill.warn{background:#fff5e6;color:#8a4b00}
+.btn-row{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}
+/* admin */
+.status.draft{background:#fff5e6;color:#8a4b00}.status.verified{background:#e0f2fe;color:#075985}
+.meter{height:8px;background:#e8edf3;border-radius:999px;overflow:hidden;min-width:90px}
+.meter>span{display:block;height:8px;background:linear-gradient(90deg,var(--teal),#3fb6a8)}
+table.tasks{width:100%;border-collapse:collapse;font-size:13px;background:#fff}
+table.tasks th,table.tasks td{padding:7px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+table.tasks th{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);position:sticky;top:0;background:#fff}
+table.tasks tr.ms td{background:#f4f7fa;font-weight:800;color:var(--navy);font-size:12px;text-transform:uppercase;letter-spacing:.05em}
+table.tasks tr.risk td{background:#fdecec;color:#912018;font-weight:600}
+table.tasks tr.done td{color:#5f6b7a}
+table.tasks select,table.tasks input{font-size:13px;padding:6px 8px;border-radius:8px;min-width:0}
+table.tasks .gate{display:inline-block;background:var(--navy);color:#fff;border-radius:6px;font-size:11px;font-weight:800;padding:1px 6px}
+.tasks .rule{font-size:11px;color:var(--muted)}
+.kpis{display:flex;gap:10px;flex-wrap:wrap;margin:8px 0 14px}
+.kpi{border:1px solid var(--line);border-radius:12px;padding:10px 14px;background:#fff;min-width:150px}
+.kpi b{display:block;font-size:20px;color:var(--navy)}
+.kpi span{font-size:12px;color:var(--muted)}
+.risk-banner{background:#fdecec;border:1px solid #f7c6c3;color:#912018;border-radius:12px;padding:12px 14px;margin:10px 0;font-weight:600}
+.tabs{display:flex;gap:6px;border-bottom:1px solid var(--line);margin:14px 0}
+.tabs button{border:0;background:none;padding:10px 14px;font-size:15px;font-weight:650;color:var(--muted);cursor:pointer;border-bottom:3px solid transparent}
+.tabs button[aria-selected=true]{color:var(--navy);border-bottom-color:var(--teal)}
+@media (max-width:560px){.prow,.prow-head{grid-template-columns:1fr}.prow-head{display:none}.prow{border:1px solid var(--line);border-radius:12px;padding:10px}}
+.field.tight{margin:0}
+table.tasks select{min-width:118px}table.tasks input{min-width:90px}
+.kv dd{white-space:pre-wrap}

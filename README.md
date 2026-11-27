@@ -1,0 +1,69 @@
+# CHS / PPS RCM Onboarding (form database + customer wizard + task list)
+
+Replaces the Jotform "RCM Onboarding" form. Receiving and verifying this form is **step 1 of RCM implementation**.
+It matches kickoff template task RS-02 (M5 RCM Setup) in `customer-sat/exports/kickoff/Kickoff_Project_Timeline_Template.xlsx`.
+
+- Customer wizard: `http://127.0.0.1:8095/f/<token>`. Create a link in the admin, or use the "Start" button at `/`.
+- Admin: `http://127.0.0.1:8095/admin`. It uses the same admin password as the prospect wizard, stored in `.secrets/admin.env` (chmod 600, never printed).
+- Run: `./run_local.sh` (port 8095, access logs off). Tests: `cd tests && ../.venv/bin/python -m pytest -q test_api.py`. Browser e2e and previews: `.venv/bin/python tests/ui_e2e.py`.
+- Local only. Nothing is deployed, and the app never sends email.
+
+## Security
+- **No passwords are collected.** The Jotform's Clearinghouse Username/Password is replaced with three questions: access Y/N, who holds the login, and a note that credentials are exchanged securely at kickoff. The schema has no password column, and any extra key the browser sends is ignored.
+- The TIN is Fernet-encrypted (`TIN_ENC_KEY`), and only the last 4 digits are shown. The admin "Reveal" button is audit-logged. Exports use the masked TIN only.
+- Uploads go to `var/uploads/<id>/` with random file names (0600, folder 0700). They are never served publicly, only through the authenticated admin. Allowed types are PDF, image, Word, Excel, CSV and TXT, up to 10 MB, and the magic bytes are checked.
+- The audit table records actions only, never field values. Access logging is off, so tokens never land in logs.
+- Same hardening as the prospect wizard: 256-bit tokens, 60-day link expiry, per-IP rate limits, strict CSP, a signed HttpOnly SameSite=Strict admin cookie, and a constant-time password check.
+- Validation: NPI Luhn check (prefix 80840), 9-digit TIN, US phone (normalized), email, state, ZIP, and PTAN format. N/A is accepted wherever the form allows "not applicable".
+- `customers.db` is opened read-only (`mode=ro`). Links live in this app's `rcm_customer_links` table.
+
+## Schema (`var/rcm_onboarding.db`)
+| table | holds |
+|---|---|
+| rcm_submissions | One row per form: token, status (draft/submitted/verified), completeness %, all single-value answers (group, payers, systems, billing), encrypted TIN + last 4, go-live risk |
+| rcm_contacts | Primary and secondary billing contacts |
+| rcm_locations | Primary facility, Address 2 and Address 3, each with its Group NPI |
+| rcm_providers | Up to 10 provider rows (name, NPI, PTAN). With more than 10, a roster is uploaded instead |
+| rcm_payers | Payers parsed from the in-network textarea, classified medicare/medicaid/commercial (the raw text is also kept) |
+| rcm_objectives | The three 90-day objectives |
+| rcm_uploads | Address file, provider roster, W-9, EIN/IRS letter (metadata + sha256) |
+| rcm_npi_checks | Public NPPES lookup result per NPI |
+| rcm_tasks | The generated task list: owner role, named owner, dependencies, BD duration, start/due, status, gate #, kickoff ref, rule |
+| rcm_customer_links | submission → customers.db customer_id / deal_id / project_id |
+| rcm_audit | Who did what, when (no values) |
+
+## Task generation (on submit; "Regenerate" keeps status and named-owner edits)
+Start = latest dependency Due + lag, or the form-received date. Due = Start + duration in business days (US federal holidays skipped).
+Live claims (RCM-51) start no earlier than the requested go-live date. If the dependency chain finishes after that date,
+**RCM-00 GO-LIVE DATE RISK** is added, showing the earliest feasible date and the chain that drives it.
+
+- Always:
+  - RCM-01 form received & verified
+  - 02 contacts
+  - 03 legal name/TIN/Type 2 NPI vs W-9, EIN letter and NPPES
+  - 04 locations
+  - Gates 1-10 (RCM-20, 22, 34-37, 47-49, 52)
+  - 40 billing procedure review
+  - 41 NPI billing setup
+  - 45 claims cadence
+  - 46 90-day objectives as success metrics
+  - 50 readiness review
+  - 51 go-live
+  - 53 M6
+  - 54 30/60/90 ramp-up
+- Conditional:
+  - One "Verify NPI/PTAN" task per provider (RCM-05.xx), or a single roster-verification task when there are more than 10 providers.
+  - RCM-06 obtain missing identifiers, for any NPI/PTAN answered N/A.
+  - Credentialing workstream (M4) when PPS credentials or the group is brand new:
+    - RCM-10 hand-off
+    - 11 Medicare, 45 BD (if treating Medicare)
+    - 12 Medicaid, 60 BD (if a Medicaid payer is listed)
+    - 13 commercial, 65 BD
+    - 14 enrollments effective
+    - Owner: Credentialing Manager, or Customer when PPS isn't credentialing. Otherwise RCM-15 collects enrollment status from the customer.
+  - RCM-16 PTAN/PECOS reassignment check, if treating Medicare.
+  - RCM-21 fee schedules: the customer sends them (Yes), or the Billing AM obtains them, 15 BD (No/Unknown).
+  - RCM-30 PM/EMR access, RCM-31 payer portal access: verify (Yes) or customer grants (No).
+  - RCM-32/33 clearinghouse: select and set up (none) / customer grants access (No) / verify access (Yes).
+  - RCM-42/43 rules engines: set up, 10 BD (No) or review (Yes).
+  - RCM-44 facility billing: set up (Yes) or confirm (Unknown).
