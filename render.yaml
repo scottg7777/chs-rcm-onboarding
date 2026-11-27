@@ -32,4 +32,5 @@ databases:
     databaseName: chs_rcm_onboarding
     user: chs_rcm_onboarding_user
     postgresMajorVersion: "16"
+    diskSizeGB: 1                 # same as the prospect wizard DB
     ipAllowList: []               # internal connections only
