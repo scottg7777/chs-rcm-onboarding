@@ -36,6 +36,7 @@ import httpx
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "sync"))
 PT = ZoneInfo("America/Los_Angeles")
 CS = "/workspace/customer-sat"
 TEMPLATE = f"{CS}/exports/kickoff/Kickoff_Project_Timeline_Template.xlsx"
@@ -356,6 +357,22 @@ def write_kickoff(s: dict, customer: str, deal_id, proj: dict | None, kdir: str)
 
 
 # --------------------------------------------------------------------------- main
+def run_provisioner(args, base: str) -> None:
+    """Backstop: provision RCM Onboarding drafts for new Closed/Won RCM-sold deals (cutoff, no backfill)."""
+    if getattr(args, "no_provision", False):
+        return
+    try:
+        from provision_from_closed_won import run as provision_run
+        extra = ["--db", args.customers_db, "--base", base, "--secrets", args.secrets]
+        if args.dry_run:
+            extra.append("--dry-run")
+        rc = provision_run(extra)
+        if rc:
+            log(f"provisioner exit {rc}")
+    except Exception as e:
+        log(f"provisioner skipped: {type(e).__name__}")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--base")
@@ -367,6 +384,8 @@ def main() -> int:
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--include-test", action="store_true", help="also sync submissions marked TEST (never use with the real customers.db)")
     ap.add_argument("--no-push", action="store_true")
+    ap.add_argument("--no-provision", action="store_true",
+                    help="do not also run the Closed/Won RCM Onboarding provisioner (cutoff still prevents backfill)")
     args = ap.parse_args()
     base, tok = load_cfg(args)
     H = {"Authorization": f"Bearer {tok}"}
@@ -389,6 +408,7 @@ def main() -> int:
     if args.dry_run or not todo:
         for s, _ in todo:
             log(f"  would sync submission #{s['submission_id']} -> customer {s['link']['customer_id']} ({len(s['tasks'])} tasks, status {s['status']})")
+        run_provisioner(args, base)
         return 0
     bk = backup(args.customers_db)
     log(f"backed up customers.db -> {os.path.basename(bk)}")
@@ -417,6 +437,7 @@ def main() -> int:
             f"{', skipped DB: ' + res['skipped'] if res['skipped'] else ''}; kickoff rows {n} -> {os.path.basename(path)}")
     c.close()
     json.dump(state, open(args.state, "w"), indent=1)
+    run_provisioner(args, base)
     return 0
 
 

@@ -1,4 +1,4 @@
-"""CHS / PPS RCM Onboarding form - FastAPI backend.
+"""RCM Onboarding form - FastAPI backend.
 
 Customer side:  /f/{token}   5-section wizard (Group, Providers, Payers, Systems, Billing) with save/resume link
 Admin side:     /admin       password-protected submissions, completeness, generated task list, CSV/XLSX export
@@ -69,7 +69,7 @@ CLEARINGHOUSES = ["Availity", "Change Healthcare (Optum)", "Waystar", "TriZetto 
                   "Inovalon (ABILITY)", "Stedi", "athenahealth (built-in)", "Tebra / Kareo (built-in)", "eClinicalWorks (built-in)",
                   "AdvancedMD (built-in)", "Experian Health", "Trubridge", "Apex EDI"]
 
-app = FastAPI(title="CHS RCM Onboarding", docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="RCM Onboarding", docs_url=None, redoc_url=None, openapi_url=None)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 
@@ -428,7 +428,7 @@ def new_submission(source: str, practice: str = "", contact: str = "", email: st
         "INSERT INTO rcm_submissions (token, source, invited_practice, invited_contact_name, invited_contact_email, created_by, "
         "is_test, created_at, updated_at, expires_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
         (token, source, practice, contact, email, created_by, 1 if is_test else 0, iso(t), iso(t), iso(t + dt.timedelta(days=LINK_DAYS))))
-    audit(sid, "admin" if source == "invite" else "customer", "created", source)
+    audit(sid, "sync" if source == "closed_won" else ("admin" if source == "invite" else "customer"), "created", source)
     return {"id": sid, "token": token}
 
 
@@ -833,10 +833,20 @@ def admin_customers(request: Request, q: str = ""):
     return {"customers": db.customers(s(q, 80))}
 
 
-def _link(sub_id: int, cid: int, deal_id: int | None, project_id: int | None, method: str) -> dict:
-    cust = next((c for c in db.customers("") if c["id"] == cid), None)
+def _cust_by_id(cid: int) -> dict | None:
+    """Prefer the cloud directory (just upserted by provision) over a local customers.db, if any."""
+    d = db.one("SELECT * FROM rcm_customer_directory WHERE customer_id = ?", (cid,))
+    if d:
+        projs = json.loads(d["projects_json"] or "[]")
+        return {"id": d["customer_id"], "practice_name": d["practice_name"], "deal_id": d["deal_id"],
+                "services": d["services"], "projects": projs, "status_as_stated": d["status"]}
+    return next((c for c in db.customers("") if c["id"] == cid), None)
+
+
+def _link(sub_id: int, cid: int, deal_id: int | None, project_id: int | None, method: str, linked_by: str = "admin") -> dict:
+    cust = _cust_by_id(cid)
     if not cust:
-        raise HTTPException(404, "Customer not found in customers.db.")
+        raise HTTPException(404, "Customer not found in the directory.")
     if project_id is None:
         rcm = [p for p in cust["projects"] if "RCM" in (p["project_type"] or "")]
         project_id = rcm[0]["project_id"] if rcm else None
@@ -847,9 +857,9 @@ def _link(sub_id: int, cid: int, deal_id: int | None, project_id: int | None, me
                "customer_id = excluded.customer_id, deal_id = excluded.deal_id, project_id = excluded.project_id, "
                "customer_practice_name = excluded.customer_practice_name, match_method = excluded.match_method, "
                "linked_at = excluded.linked_at, linked_by = excluded.linked_by",
-               (sub_id, cid, deal_id, project_id, cust["practice_name"], method, iso(now()), "admin"), returning_id=False)
+               (sub_id, cid, deal_id, project_id, cust["practice_name"], method, iso(now()), linked_by), returning_id=False)
     db.execute("UPDATE rcm_submissions SET updated_at = ? WHERE id = ?", (iso(now()), sub_id))
-    audit(sub_id, "admin", "linked_customer", f"customer {cid}")
+    audit(sub_id, linked_by, "linked_customer", f"customer {cid}")
     return db.one("SELECT * FROM rcm_customer_links WHERE submission_id = ?", (sub_id,))
 
 
@@ -1026,6 +1036,119 @@ async def sync_customers(request: Request):
                                                    s(c.get("status_as_stated"), 80), c.get("deal_id") if isinstance(c.get("deal_id"), int) else None,
                                                    json.dumps([{k: p.get(k) for k in ("project_id", "project_type", "status")} for p in projs]), t))
     return {"ok": True, "count": len(rows)}
+
+
+def _split_name(name: str) -> tuple[str, str]:
+    parts = [p for p in (name or "").split() if p]
+    if not parts:
+        return "", ""
+    if len(parts) == 1:
+        return parts[0], ""
+    return parts[0], " ".join(parts[1:])
+
+
+def _upsert_directory(c: dict) -> None:
+    """Add or refresh one customer in the cloud directory without wiping the rest."""
+    if not isinstance(c.get("id"), int):
+        raise HTTPException(400, "customer_id required")
+    projs = [p for p in (c.get("projects") or []) if isinstance(p, dict)][:20]
+    t = iso(now())
+    db.execute(
+        "INSERT INTO rcm_customer_directory (customer_id, practice_name, services, status, deal_id, projects_json, pushed_at) "
+        "VALUES (?,?,?,?,?,?,?) ON CONFLICT (customer_id) DO UPDATE SET practice_name = excluded.practice_name, "
+        "services = excluded.services, status = excluded.status, deal_id = excluded.deal_id, "
+        "projects_json = excluded.projects_json, pushed_at = excluded.pushed_at",
+        (c["id"], s(c.get("practice_name"), 200), s(c.get("services"), 200), s(c.get("status_as_stated") or c.get("status"), 80),
+         c.get("deal_id") if isinstance(c.get("deal_id"), int) else None,
+         json.dumps([{k: p.get(k) for k in ("project_id", "project_type", "status")} for p in projs]), t),
+        returning_id=False,
+    )
+
+
+def _provision_payload(request: Request, sub: dict, deal_id: int, existing: bool) -> dict:
+    return {"id": sub["id"], "deal_id": deal_id, "link": f"{base_url(request)}/f/{sub['token']}",
+            "existing": existing, "customer_id": None, "project_id": None, "status": sub["status"]}
+
+
+@app.post("/api/sync/provision")
+async def sync_provision(request: Request):
+    """Create (or return) a draft onboarding form for a Closed/Won RCM deal. Idempotent on deal_id.
+    Prefills known practice and contact fields. Never logs field values or the private token."""
+    require_sync(request)
+    b = await _json(request)
+    deal_id = b.get("deal_id")
+    if not isinstance(deal_id, int):
+        raise HTTPException(400, "deal_id required")
+    # Hard filter: the box-side provisioner only sends RCM-sold Closed/Won deals. If the client
+    # includes rcm_purchased/rcm_sold, reject anything that is not Yes so credentialing-only,
+    # consulting-only, closed-lost or Termed records cannot be created by mistake.
+    if "rcm_purchased" in b or "rcm_sold" in b:
+        sold = b.get("rcm_purchased") in (1, True, "1") or str(b.get("rcm_sold") or "").strip().lower() == "yes"
+        if not sold:
+            raise HTTPException(400, "RCM Onboarding links are only created when the Deal has RCM sold = Yes.")
+    cid = b.get("customer_id") if isinstance(b.get("customer_id"), int) else None
+    project_id = b.get("project_id") if isinstance(b.get("project_id"), int) else None
+
+    existing = db.one("SELECT * FROM rcm_provisions WHERE deal_id = ?", (deal_id,))
+    if not existing:
+        link = db.one("SELECT * FROM rcm_customer_links WHERE deal_id = ? ORDER BY submission_id LIMIT 1", (deal_id,))
+        if link:
+            existing = link
+            db.execute("INSERT INTO rcm_provisions (deal_id, submission_id, customer_id, project_id, created_at) VALUES (?,?,?,?,?) "
+                       "ON CONFLICT (deal_id) DO NOTHING",
+                       (deal_id, link["submission_id"], link["customer_id"], link["project_id"], iso(now())), returning_id=False)
+    if existing:
+        sub = db.one("SELECT * FROM rcm_submissions WHERE id = ?", (existing["submission_id"],))
+        if sub:
+            out = _provision_payload(request, sub, deal_id, True)
+            out["customer_id"] = existing.get("customer_id")
+            out["project_id"] = existing.get("project_id")
+            return out
+
+    practice = s(b.get("practice_name") or b.get("practice") or "", 200)
+    contact_name = s(b.get("contact_name") or "", 120)
+    contact_email = s(b.get("contact_email") or "", 254)
+    contact_phone = s(b.get("contact_phone") or "", 40)
+    if not practice:
+        raise HTTPException(400, "practice_name required")
+    if isinstance(b.get("customer"), dict) and cid:
+        cust = dict(b["customer"])
+        cust["id"] = cid
+        if practice and not cust.get("practice_name"):
+            cust["practice_name"] = practice
+        if deal_id and not cust.get("deal_id"):
+            cust["deal_id"] = deal_id
+        if project_id:
+            projs = list(cust.get("projects") or [])
+            if not any(isinstance(p, dict) and p.get("project_id") == project_id for p in projs):
+                projs.append({"project_id": project_id, "project_type": "RCM Onboarding", "status": "Not Started"})
+            cust["projects"] = projs
+        _upsert_directory(cust)
+    elif cid:
+        _upsert_directory({"id": cid, "practice_name": practice, "deal_id": deal_id, "status": s(b.get("status"), 80),
+                           "services": s(b.get("services"), 200),
+                           "projects": ([{"project_id": project_id, "project_type": "RCM Onboarding"}] if project_id else [])})
+
+    sub = new_submission("closed_won", practice, contact_name, contact_email, "closed_won_provision", bool(b.get("is_test")))
+    row = db.one("SELECT * FROM rcm_submissions WHERE id = ?", (sub["id"],))
+    first, last = _split_name(contact_name)
+    answers = {"group": {"legal_name": practice}}
+    gl = s(b.get("go_live_date") or "", 10)
+    if gl:
+        answers["group"]["go_live_date"] = gl
+    if first or last or contact_email or contact_phone:
+        answers["contacts"] = {"primary": {"first": first, "last": last, "email": contact_email, "phone": contact_phone}}
+    save_answers_db(row, answers, None, 1 if gl or (first or contact_email) else 0)
+    if cid:
+        _link(sub["id"], cid, deal_id, project_id, "closed_won_provision", linked_by="sync")
+    db.execute("INSERT INTO rcm_provisions (deal_id, submission_id, customer_id, project_id, created_at) VALUES (?,?,?,?,?)",
+               (deal_id, sub["id"], cid, project_id, iso(now())), returning_id=False)
+    audit(sub["id"], "sync", "provisioned", f"deal {deal_id}")
+    row = db.one("SELECT * FROM rcm_submissions WHERE id = ?", (sub["id"],))
+    out = _provision_payload(request, row, deal_id, False)
+    out["customer_id"] = cid
+    out["project_id"] = project_id
+    return out
 
 
 @app.get("/api/admin/sync-status")

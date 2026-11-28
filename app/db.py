@@ -1,4 +1,4 @@
-"""SQLite storage for the CHS RCM Onboarding form (var/rcm_onboarding.db).
+"""SQLite storage for the RCM Onboarding form (var/rcm_onboarding.db).
 
 Normalized schema. Field values are never written to logs. Passwords are never stored (by design there is
 no column for one). The TIN is stored only Fernet-encrypted plus its last 4 digits for display.
@@ -138,10 +138,17 @@ CREATE TABLE IF NOT EXISTS rcm_tasks (             -- generated RCM implementati
   UNIQUE (submission_id, task_code)
 );
 
-CREATE TABLE IF NOT EXISTS rcm_customer_links (    -- link to /workspace/customer-sat/customers.db (that DB is never modified)
+CREATE TABLE IF NOT EXISTS rcm_customer_links (    -- link to /workspace/customer-sat/customers.db
   submission_id INTEGER PRIMARY KEY REFERENCES rcm_submissions(id) ON DELETE CASCADE,
   customer_id INTEGER, deal_id INTEGER, project_id INTEGER,
   customer_practice_name TEXT, match_method TEXT, linked_at TEXT NOT NULL, linked_by TEXT
+);
+
+CREATE TABLE IF NOT EXISTS rcm_provisions (        -- one draft per HubSpot deal (Closed/Won auto-provision). Idempotent on deal_id.
+  deal_id INTEGER PRIMARY KEY,
+  submission_id INTEGER NOT NULL REFERENCES rcm_submissions(id) ON DELETE CASCADE,
+  customer_id INTEGER, project_id INTEGER,
+  created_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS rcm_audit (             -- status/audit trail. Never holds field values.
@@ -163,6 +170,7 @@ CREATE TABLE IF NOT EXISTS rcm_meta (key TEXT PRIMARY KEY, value TEXT);
 
 CREATE INDEX IF NOT EXISTS ix_tasks_sub ON rcm_tasks(submission_id);
 CREATE INDEX IF NOT EXISTS ix_audit_sub ON rcm_audit(submission_id);
+CREATE INDEX IF NOT EXISTS ix_links_deal ON rcm_customer_links(deal_id);
 """
 
 

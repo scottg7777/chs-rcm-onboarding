@@ -1,4 +1,4 @@
-# CHS / PPS RCM Onboarding (form database + customer wizard + task list)
+# RCM Onboarding (form database + customer wizard + task list)
 
 Replaces the Jotform "RCM Onboarding" form. Receiving and verifying this form is **step 1 of RCM implementation**.
 It matches kickoff template task RS-02 (M5 RCM Setup) in `customer-sat/exports/kickoff/Kickoff_Project_Timeline_Template.xlsx`.
@@ -88,3 +88,16 @@ Live claims (RCM-51) start no earlier than the requested go-live date. If the de
 4. Updates/creates `exports/kickoff/customers/<Customer>_Kickoff_Timeline.xlsx` (Deal Basics blanks, timeline status/owner/dates, "RCM Onboarding Tasks" sheet).
 5. Logs counts and IDs only to `sync/sync.log`. Base URL in `sync/config.json`.
 Recommended schedule: every 30 min, Mon-Fri 7am-7pm PT.
+
+
+## Closed/Won auto-provision
+When a new HubSpot Closed/Won deal that **purchased RCM** is ingested, a draft RCM Onboarding form is created on the live app and a private `/f/<token>` link is stored.
+
+Hard filter (Deal record is the source of truth): **RCM sold = Yes** (`deals.rcm_purchased = 1`, from "Was RCM proposed/sold: Yes"). Credentialing-only, consulting-only, closed-lost, pending, Tebra SPIF-only, and Termed customers never get a link.
+
+- Box script: `/workspace/rcm-onboarding/.venv/bin/python /workspace/rcm-onboarding/sync/provision_from_closed_won.py`
+  - `--dry-run` previews; `--backfill` includes deals from before the cutoff (off by default).
+  - Cutoff file: `sync/provision_cutoff.txt` (default `2026-11-27T18:20:00-08:00` America/Los_Angeles). Existing customers are not auto-backfilled.
+  - Idempotent on `deal_id`. Writes `rcm_onboarding_links` in customers.db (backup first) and calls `POST /api/sync/provision` (bearer `SYNC_TOKEN`).
+  - Logs and default JSON output are IDs and practice names only — never tokens, form URLs, or field values (`--print-links` to include the URL in stdout when needed).
+- Hooks: `project_sync.py --all-new` / `--deal-id` calls the provisioner after a new customer is committed (`--skip-provision` or `RCM_SKIP_PROVISION=1` to skip). `sync/rcm_sync.py` also runs it as a backstop (same cutoff and filter; `--no-provision` to skip).

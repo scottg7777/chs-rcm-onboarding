@@ -1,4 +1,4 @@
-/* CHS / PPS RCM Onboarding wizard. Server is the source of truth for validation (errors come back on every save). */
+/* RCM Onboarding wizard. Server is the source of truth for validation (errors come back on every save). */
 (() => {
   "use strict";
   const token = decodeURIComponent(location.pathname.split("/").pop());
@@ -100,7 +100,7 @@
   const views = {
     0() {
       const who = S.invited_contact_name ? `, ${esc(S.invited_contact_name.split(" ")[0])}` : "";
-      return `<div class="emoji">👋</div><p class="eyebrow">CHS / PPS RCM Onboarding</p><h1>Welcome${who}!</h1>
+      return `<div class="emoji">👋</div><p class="eyebrow">RCM Onboarding</p><h1>Welcome${who}!</h1>
         <p class="lead">Please answer the following questions about your group/practice. The information on this form needs to be filled out in its entirety; please do not leave any blanks. For any fields that are not applicable, enter <b>N/A</b> or choose the "Does not apply" option.</p>
         <p>You do not have to complete this form in one sitting. Your answers save automatically, and you can come back any time with your private link below. Your information is <b>not</b> submitted to PPS until you click <b>Submit</b>.</p>
         <div class="resume"><b>Your private link</b> (bookmark or copy it to finish later):<br><code id="rl">${esc(S.resume_link)}</code><div class="btn-row"><button class="btn btn-ghost btn-small" type="button" id="copy">Copy link</button></div></div>
