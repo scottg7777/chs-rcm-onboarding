@@ -31,15 +31,3 @@ services:
         sync: false
       - key: SYNC_TOKEN              # bearer token for the box-side sync script
         sync: false
-# The managed Postgres (chs-rcm-onboarding-db / chs-rcm-onboarding-db-hbiq) is
-# removed from this Blueprint in a follow-up, only after the disk-backed deploy
-# passes tests/verify_live.py.
-databases:
-  - name: chs-rcm-onboarding-db
-    plan: basic-256mb
-    region: oregon
-    databaseName: chs_rcm_onboarding
-    user: chs_rcm_onboarding_user
-    postgresMajorVersion: "16"
-    diskSizeGB: 1
-    ipAllowList: []
