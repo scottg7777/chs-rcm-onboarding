@@ -11,6 +11,7 @@ def check(name, cond):
     global ok; ok &= bool(cond); print(("PASS " if cond else "FAIL ") + name)
 c = httpx.Client(base_url=BASE, timeout=30, follow_redirects=False)
 r = c.get("/healthz"); check("healthz 200", r.status_code == 200)
+check("healthz store is sqlite", r.json().get("store") == "sqlite")
 r = c.get("/"); check("home page loads", r.status_code == 200 and "<html" in r.text.lower())
 check("HSTS header", "strict-transport-security" in r.headers)
 check("CSP header", "content-security-policy" in r.headers)

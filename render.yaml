@@ -1,4 +1,8 @@
-# Render Blueprint: same pattern as chs-prospect-wizard (Python web service on Starter + Render Postgres, Oregon).
+# Render Blueprint: one Starter web service + 1 GB persistent disk (SQLite).
+# Same pattern as a single-service deploy; no managed Postgres.
+# Tradeoffs: a disk requires a paid instance, is single-instance only, and
+# disables zero-downtime deploys (brief unavailability on each deploy).
+# Disk size can be increased later but cannot be decreased.
 services:
   - type: web
     name: chs-rcm-onboarding
@@ -10,21 +14,26 @@ services:
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --no-access-log --proxy-headers --forwarded-allow-ips=*
     healthCheckPath: /healthz
+    disk:
+      name: chs-rcm-onboarding-data
+      mountPath: /var/data
+      sizeGB: 1
     envVars:
-      - key: DATABASE_URL
-        fromDatabase:
-          name: chs-rcm-onboarding-db
-          property: connectionString
+      - key: RCM_DB_PATH
+        value: /var/data/rcm_onboarding.db
       - key: FORCE_HTTPS
         value: "1"
       - key: SESSION_SECRET
-        generateValue: true
-      - key: TIN_ENC_KEY          # Fernet key derived from this secret; also encrypts uploaded files
-        generateValue: true
-      - key: ADMIN_PASSWORD       # set from the box's .secrets/admin.env at approval time
+        generateValue: true          # already set on the live service; do not rotate
+      - key: TIN_ENC_KEY             # Fernet key derived from this secret; also encrypts uploaded files
+        generateValue: true          # already set on the live service; do not rotate
+      - key: ADMIN_PASSWORD          # set from the box's .secrets/admin.env at approval time
         sync: false
-      - key: SYNC_TOKEN           # bearer token for the box-side sync script
+      - key: SYNC_TOKEN              # bearer token for the box-side sync script
         sync: false
+# The managed Postgres (chs-rcm-onboarding-db / chs-rcm-onboarding-db-hbiq) is
+# removed from this Blueprint in a follow-up, only after the disk-backed deploy
+# passes tests/verify_live.py.
 databases:
   - name: chs-rcm-onboarding-db
     plan: basic-256mb
@@ -32,5 +41,5 @@ databases:
     databaseName: chs_rcm_onboarding
     user: chs_rcm_onboarding_user
     postgresMajorVersion: "16"
-    diskSizeGB: 1                 # same as the prospect wizard DB
-    ipAllowList: []               # internal connections only
+    diskSizeGB: 1
+    ipAllowList: []

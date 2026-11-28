@@ -167,7 +167,9 @@ CREATE INDEX IF NOT EXISTS ix_audit_sub ON rcm_audit(submission_id);
 
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
-IS_PG = DATABASE_URL.startswith("postgres")
+# An explicit SQLite path (Render persistent disk, or a local override) wins over DATABASE_URL
+# so a leftover Postgres URL cannot keep the service on a database we are about to remove.
+IS_PG = DATABASE_URL.startswith("postgres") and not os.environ.get("RCM_DB_PATH")
 SCHEMA_PG = SCHEMA.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "SERIAL PRIMARY KEY").replace(" BLOB ", " BYTEA ")
 
 

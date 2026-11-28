@@ -411,7 +411,7 @@ def robots():
 
 @app.get("/healthz")
 def healthz():
-    return {"ok": True}
+    return {"ok": True, "store": "postgres" if db.IS_PG else "sqlite"}
 
 
 @app.get("/api/lists")
