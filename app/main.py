@@ -1157,3 +1157,52 @@ def admin_sync_status(request: Request):
     m = db.one("SELECT value FROM rcm_meta WHERE key = 'last_sync_pull'")
     d = db.one("SELECT COUNT(*) AS n, MAX(pushed_at) AS at FROM rcm_customer_directory")
     return {"last_sync_pull": m["value"] if m else None, "directory_count": d["n"] if d else 0, "directory_pushed_at": d["at"] if d else None}
+
+
+# --------------------------------------------------------------------------- move to chs-onboarding-suite (off by default)
+# LEGACY_REDIRECT_BASE (e.g. https://<combined-service>/<prefix>) turns this service into a redirect-only shim:
+# every page/API path except /healthz and /api/sync/migration/* answers 302 (GET/HEAD) or 307 (other methods) to the same
+# path on the combined service. Unset the env var to revert. 302/307 (not 301/308) so browsers never cache it.
+LEGACY_REDIRECT_BASE = os.environ.get("LEGACY_REDIRECT_BASE", "").strip().rstrip("/")
+
+
+@app.middleware("http")
+async def legacy_redirect(request: Request, call_next):
+    p = request.url.path
+    if LEGACY_REDIRECT_BASE and p != "/healthz" and not p.startswith("/api/sync/migration/"):
+        from fastapi.responses import RedirectResponse as _RR
+        q = request.url.query
+        return _RR(LEGACY_REDIRECT_BASE + p + ("?" + q if q else ""), status_code=302 if request.method in ("GET", "HEAD") else 307)
+    return await call_next(request)
+
+
+def _sqlite_tables() -> list[str]:
+    return [r["name"] for r in db.all("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+
+
+@app.get("/api/sync/migration/counts")
+def migration_counts(request: Request):
+    """Row count per table (no values). Bearer SYNC_TOKEN."""
+    require_sync(request)
+    return {"tables": {t: db.one(f'SELECT COUNT(*) AS n FROM "{t}"')["n"] for t in _sqlite_tables()},
+            "encrypted_values": {k: db.one(q)["n"] for k, q in {"rcm_submissions.tin_enc": "SELECT COUNT(*) AS n FROM rcm_submissions WHERE tin_enc IS NOT NULL AND tin_enc <> ''", "rcm_upload_blobs": "SELECT COUNT(*) AS n FROM rcm_upload_blobs"}.items()}}
+
+
+@app.get("/api/sync/migration/export")
+def migration_export(request: Request):
+    """Consistent SQLite backup of this service's database (encrypted columns stay encrypted). Bearer SYNC_TOKEN."""
+    require_sync(request)
+    audit(None, "sync", "migration_export", "full database backup requested")
+    import sqlite3 as _sq, tempfile as _tf
+    fd, tmp = _tf.mkstemp(suffix=".db")
+    os.close(fd)
+    try:
+        src = _sq.connect(db.SQLITE_PATH, timeout=10)
+        dst = _sq.connect(tmp)
+        src.backup(dst)
+        dst.close()
+        src.close()
+        data = open(tmp, "rb").read()
+    finally:
+        os.remove(tmp)
+    return Response(data, media_type="application/octet-stream", headers={"Cache-Control": "no-store"})
